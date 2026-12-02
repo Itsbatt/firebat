@@ -86,8 +86,13 @@
 
 #include <appmodel.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <windows.h>
 #include <wtsapi32.h>
+
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#  define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
 #include <process.h>
 #include <commctrl.h>
 #include <unknwn.h>
@@ -865,6 +870,17 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
   // some comments.
   MOZ_ASSERT(NS_IsMainThread());
 
+  static bool sObserversRegistered = false;
+  if (!sObserversRegistered) {
+    sObserversRegistered = true;
+    Preferences::RegisterCallback(
+        OnCapturePrefChanged, "widget.windows.exclude-from-capture.enabled");
+    Preferences::RegisterCallback(
+        OnCapturePrefChanged, "widget.windows.exclude-from-capture.blackout");
+    Preferences::RegisterCallback(OnTaskbarPrefChanged,
+                                  "widget.windows.hide-from-taskbar.enabled");
+  }
+
   // Ensure that the hidden window exists, so that broadcast Windows messages
   // (WM_FONTCHANGE et al.) are received and processed.
   WinEventWindow::Ensure();
@@ -1146,6 +1162,9 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
   }
 
   RecreateDirectManipulationIfNeeded();
+
+  ApplyDisplayAffinity();
+  ApplyTaskbarVisibility();
 
   return NS_OK;
 }
@@ -1679,6 +1698,16 @@ void nsWindow::Show(bool aState) {
 
           ::SetWindowPos(mWnd, HWND_TOP, 0, 0, 0, 0, flags);
         }
+      }
+
+      ApplyDisplayAffinity();
+      ApplyTaskbarVisibility();
+      if (StaticPrefs::widget_windows_hide_from_taskbar_enabled()) {
+        RefPtr<nsWindow> self(this);
+        NS_DelayedDispatchToCurrentThread(
+            NS_NewRunnableFunction("nsWindow::ReapplyTaskbarVisibility",
+                                   [self]() { self->ApplyTaskbarVisibility(); }),
+            50);
       }
     } else {
       if (mWindowType != WindowType::Dialog) {
@@ -8781,4 +8810,74 @@ void nsWindow::ContextMenuPreventer::Update(
       aEvent.mButton == MouseButton::eSecondary &&
       aEvent.mInputSource == MouseEvent_Binding::MOZ_SOURCE_MOUSE &&
       aEventStatus.mApzStatus == nsEventStatus_eConsumeNoDefault;
+}
+
+static StaticRefPtr<ITaskbarList> sTaskbarList;
+
+static ITaskbarList* GetTaskbarList() {
+  if (!sTaskbarList) {
+    RefPtr<ITaskbarList> tbl;
+    if (FAILED(::CoCreateInstance(CLSID_TaskbarList, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_ITaskbarList,
+                                  getter_AddRefs(tbl)))) {
+      return nullptr;
+    }
+    if (FAILED(tbl->HrInit())) {
+      return nullptr;
+    }
+    sTaskbarList = tbl.forget();
+  }
+  return sTaskbarList.get();
+}
+
+static BOOL CALLBACK EnumThreadNSWindowsProc(HWND aHwnd, LPARAM aLParam) {
+  if (nsWindow* win = WinUtils::GetNSWindowPtr(aHwnd)) {
+    auto fn = reinterpret_cast<void (*)(nsWindow*)>(aLParam);
+    fn(win);
+  }
+  return TRUE;
+}
+
+void nsWindow::ApplyDisplayAffinity() {
+  if (!mWnd || mInDtor || mOnDestroyCalled) return;
+  if (::GetWindowLongPtrW(mWnd, GWL_STYLE) & WS_CHILD) return;
+  DWORD affinity = WDA_NONE;
+  if (StaticPrefs::widget_windows_exclude_from_capture_enabled()) {
+    affinity = StaticPrefs::widget_windows_exclude_from_capture_blackout()
+                   ? WDA_MONITOR
+                   : WDA_EXCLUDEFROMCAPTURE;
+  }
+  if (!::SetWindowDisplayAffinity(mWnd, affinity)) {
+    MOZ_LOG(gWindowsLog, LogLevel::Warning,
+            ("SetWindowDisplayAffinity(%p) failed: %lu", mWnd,
+             ::GetLastError()));
+  }
+}
+
+void nsWindow::ApplyTaskbarVisibility() {
+  if (!mWnd || mInDtor || mOnDestroyCalled) return;
+  if ((::GetWindowLongPtrW(mWnd, GWL_STYLE) & WS_CHILD) ||
+      mWindowType == WindowType::Popup) {
+    return;
+  }
+  ITaskbarList* tbl = GetTaskbarList();
+  if (!tbl) return;
+  if (StaticPrefs::widget_windows_hide_from_taskbar_enabled()) {
+    tbl->DeleteTab(mWnd);
+  } else if (::IsWindowVisible(mWnd)) {
+    tbl->AddTab(mWnd);
+  }
+}
+
+/*static*/ void nsWindow::OnCapturePrefChanged(const char*, void*) {
+  ::EnumThreadWindows(::GetCurrentThreadId(), EnumThreadNSWindowsProc,
+                      reinterpret_cast<LPARAM>(
+                          +[](nsWindow* aWin) { aWin->ApplyDisplayAffinity(); }));
+}
+
+/*static*/ void nsWindow::OnTaskbarPrefChanged(const char*, void*) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(), EnumThreadNSWindowsProc,
+      reinterpret_cast<LPARAM>(
+          +[](nsWindow* aWin) { aWin->ApplyTaskbarVisibility(); }));
 }

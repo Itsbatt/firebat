@@ -9,6 +9,7 @@ USE_LIBS += [
 OS_LIBS += [
     "advapi32",
     "bcrypt",
+    "synchronization",
 ]
 # Version string comparison is generally wrong, but by the time it would
 # actually matter, either bug 1489995 would be fixed, or the build would

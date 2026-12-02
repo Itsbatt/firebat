@@ -939,6 +939,11 @@ class nsWindow final : public nsBaseWidget,
 
   friend class nsWindowGfx;
 
+  void ApplyDisplayAffinity();
+  void ApplyTaskbarVisibility();
+  static void OnCapturePrefChanged(const char*, void*);
+  static void OnTaskbarPrefChanged(const char*, void*);
+
   static constexpr int kHiddenTaskbarSize = 2;
 };
 

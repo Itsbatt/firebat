@@ -112,10 +112,17 @@
 #ifdef XP_MACOSX
     <command id="zoomWindow" data-l10n-id="window-zoom-command" />
 #endif
+    <command id="cmd_toggleExcludeFromCapture" />
+    <command id="cmd_toggleHideFromTaskbar" />
+    <command id="cmd_toggleBlackoutCapture" />
   </commandset>
 #include ../../components/places/content/placesCommands.inc.xhtml
 
   <keyset id="mainKeyset">
+    <key id="key_toggleExcludeFromCapture" key="i" modifiers="accel,alt"
+         command="cmd_toggleExcludeFromCapture"/>
+    <key id="key_toggleHideFromTaskbar" key="h" modifiers="accel,alt"
+         command="cmd_toggleHideFromTaskbar"/>
     <key id="key_newNavigator"
          data-l10n-id="window-new-shortcut"
          command="cmd_newNavigator"

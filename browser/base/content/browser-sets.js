@@ -244,6 +244,15 @@ document.addEventListener(
           case "wrToggleCaptureSequenceCmd":
             gGfxUtils.toggleWebrenderCaptureSequence();
             break;
+          case "cmd_toggleExcludeFromCapture":
+            ToggleBoolPref("widget.windows.exclude-from-capture.enabled");
+            break;
+          case "cmd_toggleHideFromTaskbar":
+            ToggleBoolPref("widget.windows.hide-from-taskbar.enabled");
+            break;
+          case "cmd_toggleBlackoutCapture":
+            ToggleBoolPref("widget.windows.exclude-from-capture.blackout");
+            break;
           case "windowRecordingCmd":
             gGfxUtils.toggleWindowRecording();
             break;
@@ -318,6 +327,42 @@ document.addEventListener(
           break;
       }
     });
+
+    document
+      .getElementById("menu_viewPopup")
+      ?.addEventListener("popupshowing", SyncFirebatMenuCheckboxes);
+    window.addEventListener("ViewShowing", event => {
+      if (event.target?.id === "appMenu-mainView") {
+        SyncFirebatMenuCheckboxes();
+      }
+    });
   },
   { once: true }
 );
+
+function ToggleBoolPref(aName) {
+  Services.prefs.setBoolPref(aName, !Services.prefs.getBoolPref(aName, false));
+  SyncFirebatMenuCheckboxes();
+}
+
+function SyncFirebatMenuCheckboxes() {
+  const mappings = [
+    ["appmenu-exclude-from-capture", "widget.windows.exclude-from-capture.enabled"],
+    ["menu_excludeFromCapture", "widget.windows.exclude-from-capture.enabled"],
+    ["appmenu-hide-from-taskbar", "widget.windows.hide-from-taskbar.enabled"],
+    ["menu_hideFromTaskbar", "widget.windows.hide-from-taskbar.enabled"],
+    ["appmenu-blackout-capture", "widget.windows.exclude-from-capture.blackout"],
+    ["menu_blackoutCapture", "widget.windows.exclude-from-capture.blackout"],
+  ];
+  for (const [id, pref] of mappings) {
+    const el = document.getElementById(id);
+    if (!el) {
+      continue;
+    }
+    if (Services.prefs.getBoolPref(pref, false)) {
+      el.setAttribute("checked", "true");
+    } else {
+      el.removeAttribute("checked");
+    }
+  }
+}

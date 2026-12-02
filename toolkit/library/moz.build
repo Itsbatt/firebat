@@ -270,6 +270,7 @@ if CONFIG["OS_ARCH"] == "WINNT":
         "crypt32",
         "gdi32",
         "shell32",
+        "synchronization",
         "ntdll",
         "ole32",
         "version",

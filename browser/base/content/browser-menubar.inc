@@ -196,6 +196,21 @@
                 <menuitem id="documentDirection-swap"
                           hidden="true"
                           data-l10n-id="menu-view-bidi-switch-page-direction"/>
+                <menuseparator id="firebat-view-separator"/>
+                <menuitem id="menu_excludeFromCapture"
+                          type="checkbox"
+                          key="key_toggleExcludeFromCapture"
+                          command="cmd_toggleExcludeFromCapture"
+                          label="Excluir ventanas de capturas"/>
+                <menuitem id="menu_hideFromTaskbar"
+                          type="checkbox"
+                          key="key_toggleHideFromTaskbar"
+                          command="cmd_toggleHideFromTaskbar"
+                          label="Ocultar de la barra de tareas"/>
+                <menuitem id="menu_blackoutCapture"
+                          type="checkbox"
+                          command="cmd_toggleBlackoutCapture"
+                          label="Recuadro negro en vez de invisible"/>
               </menupopup>
             </menu>
 
