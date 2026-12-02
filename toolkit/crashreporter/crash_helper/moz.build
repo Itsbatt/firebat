@@ -29,6 +29,7 @@ else:
             "bcrypt",
             "dbghelp",
             "ntdll",
+            "synchronization",
             "userenv",
             "ws2_32",
         ]

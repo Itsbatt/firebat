@@ -64,10 +64,18 @@
 #include <richedit.h>
 #include <rpc.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <unknwn.h>
 #include <windows.h>
 #include <wtsapi32.h>
 #include <zmouse.h>
+
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#  define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+
+static bool sCaptureHotkeyDown = false;
+static bool sTaskbarHotkeyDown = false;
 
 #include <algorithm>
 
@@ -986,6 +994,17 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
   // some comments.
   MOZ_ASSERT(NS_IsMainThread());
 
+  static bool sObserversRegistered = false;
+  if (!sObserversRegistered) {
+    sObserversRegistered = true;
+    Preferences::RegisterCallback(
+        OnCapturePrefChanged, "widget.windows.exclude-from-capture.enabled");
+    Preferences::RegisterCallback(
+        OnCapturePrefChanged, "widget.windows.exclude-from-capture.blackout");
+    Preferences::RegisterCallback(OnTaskbarPrefChanged,
+                                  "widget.windows.hide-from-taskbar.enabled");
+  }
+
   // Ensure that the hidden window exists, so that broadcast Windows messages
   // (WM_FONTCHANGE et al.) are received and processed.
   WinEventWindow::Ensure();
@@ -1260,6 +1279,9 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
   IMEHandler::InitInputContext(this, mInputContext);
 
   RecreateDirectManipulationIfNeeded();
+
+  ApplyDisplayAffinity();
+  ApplyTaskbarVisibility();
 
   return NS_OK;
 }
@@ -1817,6 +1839,17 @@ void nsWindow::Show(bool aState) {
 
           ::SetWindowPos(mWnd, HWND_TOP, 0, 0, 0, 0, flags);
         }
+      }
+
+      ApplyDisplayAffinity();
+      ApplyTaskbarVisibility();
+      if (StaticPrefs::widget_windows_hide_from_taskbar_enabled()) {
+        RefPtr<nsWindow> self(this);
+        NS_DelayedDispatchToCurrentThread(
+            NS_NewRunnableFunction(
+                "nsWindow::ReapplyTaskbarVisibility",
+                [self]() { self->ApplyTaskbarVisibility(); }),
+            50);
       }
     } else {
       if (mWindowType != WindowType::Dialog) {
@@ -5165,6 +5198,17 @@ bool nsWindow::ProcessMessageInternal(UINT msg, WPARAM& wParam, LPARAM& lParam,
 
     case WM_SYSKEYUP:
     case WM_KEYUP: {
+      bool ctrlDown = (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+      bool altDown = (::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+      bool winDown = ((::GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                     ((::GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+      if (!(ctrlDown && altDown && winDown)) {
+        sCaptureHotkeyDown = false;
+      }
+      if (!((::GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0 &&
+            (::GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0)) {
+        sTaskbarHotkeyDown = false;
+      }
       MSG nativeMsg = WinUtils::InitMSG(msg, wParam, lParam, mWnd);
       nativeMsg.time = ::GetMessageTime();
       result = ProcessKeyUpMessage(nativeMsg, nullptr);
@@ -5173,6 +5217,34 @@ bool nsWindow::ProcessMessageInternal(UINT msg, WPARAM& wParam, LPARAM& lParam,
 
     case WM_SYSKEYDOWN:
     case WM_KEYDOWN: {
+      bool ctrlDown = (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+      bool altDown = (::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+      bool winDown = ((::GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                     ((::GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+      if (ctrlDown && altDown && winDown) {
+        if (!sCaptureHotkeyDown) {
+          sCaptureHotkeyDown = true;
+          bool cur = StaticPrefs::widget_windows_exclude_from_capture_enabled();
+          Preferences::SetBool("widget.windows.exclude-from-capture.enabled",
+                               !cur);
+        }
+      } else {
+        sCaptureHotkeyDown = false;
+      }
+
+      bool lShiftDown = (::GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
+      bool rCtrlDown = (::GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+      if (lShiftDown && rCtrlDown) {
+        if (!sTaskbarHotkeyDown) {
+          sTaskbarHotkeyDown = true;
+          bool cur = StaticPrefs::widget_windows_hide_from_taskbar_enabled();
+          Preferences::SetBool("widget.windows.hide-from-taskbar.enabled",
+                               !cur);
+        }
+      } else {
+        sTaskbarHotkeyDown = false;
+      }
+
       MSG nativeMsg = WinUtils::InitMSG(msg, wParam, lParam, mWnd);
       result = ProcessKeyDownMessage(nativeMsg, nullptr);
       DispatchPendingEvents();
@@ -9111,4 +9183,74 @@ void nsWindow::ContextMenuPreventer::Update(
       aEvent.mButton == MouseButton::eSecondary &&
       aEvent.mInputSource == MouseEvent_Binding::MOZ_SOURCE_MOUSE &&
       aEventStatus.mApzStatus == nsEventStatus_eConsumeNoDefault;
+}
+
+static StaticRefPtr<ITaskbarList> sTaskbarList;
+
+static ITaskbarList* GetTaskbarList() {
+  if (!sTaskbarList) {
+    RefPtr<ITaskbarList> tbl;
+    if (FAILED(::CoCreateInstance(CLSID_TaskbarList, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_ITaskbarList,
+                                  getter_AddRefs(tbl)))) {
+      return nullptr;
+    }
+    if (FAILED(tbl->HrInit())) {
+      return nullptr;
+    }
+    sTaskbarList = tbl.forget();
+  }
+  return sTaskbarList.get();
+}
+
+static BOOL CALLBACK EnumThreadNSWindowsProc(HWND aHwnd, LPARAM aLParam) {
+  if (nsWindow* win = WinUtils::GetNSWindowPtr(aHwnd)) {
+    auto fn = reinterpret_cast<void (*)(nsWindow*)>(aLParam);
+    fn(win);
+  }
+  return TRUE;
+}
+
+void nsWindow::ApplyDisplayAffinity() {
+  if (!mWnd || mInDtor || mOnDestroyCalled) return;
+  if (::GetWindowLongPtrW(mWnd, GWL_STYLE) & WS_CHILD) return;
+  DWORD affinity = WDA_NONE;
+  if (StaticPrefs::widget_windows_exclude_from_capture_enabled()) {
+    affinity = StaticPrefs::widget_windows_exclude_from_capture_blackout()
+                   ? WDA_MONITOR
+                   : WDA_EXCLUDEFROMCAPTURE;
+  }
+  if (!::SetWindowDisplayAffinity(mWnd, affinity)) {
+    MOZ_LOG(gWindowsLog, LogLevel::Warning,
+            ("SetWindowDisplayAffinity(%p) failed: %lu", mWnd,
+             ::GetLastError()));
+  }
+}
+
+void nsWindow::ApplyTaskbarVisibility() {
+  if (!mWnd || mInDtor || mOnDestroyCalled) return;
+  if ((::GetWindowLongPtrW(mWnd, GWL_STYLE) & WS_CHILD) ||
+      mWindowType == WindowType::Popup) {
+    return;
+  }
+  ITaskbarList* tbl = GetTaskbarList();
+  if (!tbl) return;
+  if (StaticPrefs::widget_windows_hide_from_taskbar_enabled()) {
+    tbl->DeleteTab(mWnd);
+  } else if (::IsWindowVisible(mWnd)) {
+    tbl->AddTab(mWnd);
+  }
+}
+
+/*static*/ void nsWindow::OnCapturePrefChanged(const char*, void*) {
+  ::EnumThreadWindows(::GetCurrentThreadId(), EnumThreadNSWindowsProc,
+                      reinterpret_cast<LPARAM>(
+                          +[](nsWindow* aWin) { aWin->ApplyDisplayAffinity(); }));
+}
+
+/*static*/ void nsWindow::OnTaskbarPrefChanged(const char*, void*) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(), EnumThreadNSWindowsProc,
+      reinterpret_cast<LPARAM>(
+          +[](nsWindow* aWin) { aWin->ApplyTaskbarVisibility(); }));
 }

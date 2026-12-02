@@ -21765,6 +21765,21 @@
   mirror: always
 #endif
 
+- name: widget.windows.exclude-from-capture.enabled
+  type: bool
+  value: false
+  mirror: always
+
+- name: widget.windows.exclude-from-capture.blackout
+  type: bool
+  value: false
+  mirror: always
+
+- name: widget.windows.hide-from-taskbar.enabled
+  type: bool
+  value: false
+  mirror: always
+
 # Whether to disable SwipeTracker (e.g. swipe-to-nav).
 - name: widget.disable-swipe-tracker
   type: bool

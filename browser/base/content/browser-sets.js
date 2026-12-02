@@ -350,6 +350,33 @@ document.addEventListener(
           case "zoomWindow":
             zoomWindow();
             break;
+          case "cmd_toggleExcludeFromCapture":
+            ToggleBoolPref("widget.windows.exclude-from-capture.enabled");
+            break;
+          case "cmd_toggleHideFromTaskbar":
+            ToggleBoolPref("widget.windows.hide-from-taskbar.enabled");
+            break;
+          case "cmd_toggleBlackoutCapture":
+            ToggleBoolPref("widget.windows.exclude-from-capture.blackout");
+            break;
+          case "cmd_toggleVerticalTabs":
+            ToggleBoolPref("sidebar.verticalTabs");
+            break;
+          case "cmd_toggleCompactMode": {
+            const cur = Services.prefs.getIntPref("browser.uidensity", 0);
+            Services.prefs.setIntPref("browser.uidensity", cur === 1 ? 0 : 1);
+            SyncFirebatMenuCheckboxes();
+            break;
+          }
+          case "cmd_toggleSystemTitlebar": {
+            const cur = Services.prefs.getIntPref("browser.tabs.inTitlebar", 1);
+            Services.prefs.setIntPref("browser.tabs.inTitlebar", cur === 0 ? 1 : 0);
+            SyncFirebatMenuCheckboxes();
+            break;
+          }
+          case "cmd_openChromeFolder":
+            OpenFirebatChromeFolder();
+            break;
         }
       });
 
@@ -441,6 +468,81 @@ document.addEventListener(
           break;
       }
     });
+
+    document
+      .getElementById("menu_viewPopup")
+      ?.addEventListener("popupshowing", SyncFirebatMenuCheckboxes);
+    window.addEventListener("ViewShowing", event => {
+      if (event.target?.id === "appMenu-mainView") {
+        SyncFirebatMenuCheckboxes();
+      }
+    });
   },
   { once: true }
 );
+
+function ToggleBoolPref(aName) {
+  Services.prefs.setBoolPref(aName, !Services.prefs.getBoolPref(aName, false));
+  SyncFirebatMenuCheckboxes();
+}
+
+function OpenFirebatChromeFolder() {
+  const dir = Services.dirsvc.get("ProfD", Ci.nsIFile);
+  dir.append("chrome");
+  if (!dir.exists()) {
+    dir.create(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
+  }
+  const css = dir.clone();
+  css.append("userChrome.css");
+  if (!css.exists()) {
+    const foStream = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(
+      Ci.nsIFileOutputStream
+    );
+    foStream.init(css, 0x02 | 0x08 | 0x20, 0o644, 0);
+    const tpl =
+      "/* Firebat userChrome.css - Personaliza cualquier elemento de la GUI aqui */\n";
+    foStream.write(tpl, tpl.length);
+    foStream.close();
+  }
+  dir.reveal();
+}
+
+function SyncFirebatMenuCheckboxes() {
+  const boolMappings = [
+    ["appmenu-exclude-from-capture", "widget.windows.exclude-from-capture.enabled"],
+    ["menu_excludeFromCapture", "widget.windows.exclude-from-capture.enabled"],
+    ["appmenu-hide-from-taskbar", "widget.windows.hide-from-taskbar.enabled"],
+    ["menu_hideFromTaskbar", "widget.windows.hide-from-taskbar.enabled"],
+    ["appmenu-blackout-capture", "widget.windows.exclude-from-capture.blackout"],
+    ["menu_blackoutCapture", "widget.windows.exclude-from-capture.blackout"],
+    ["appmenu-vertical-tabs", "sidebar.verticalTabs"],
+    ["menu_verticalTabs", "sidebar.verticalTabs"],
+  ];
+  for (const [id, pref] of boolMappings) {
+    const el = document.getElementById(id);
+    if (!el) {
+      continue;
+    }
+    if (Services.prefs.getBoolPref(pref, false)) {
+      el.setAttribute("checked", "true");
+    } else {
+      el.removeAttribute("checked");
+    }
+  }
+  const compact = Services.prefs.getIntPref("browser.uidensity", 0) === 1;
+  for (const id of ["appmenu-compact-mode", "menu_compactMode"]) {
+    const el = document.getElementById(id);
+    if (el) {
+      compact ? el.setAttribute("checked", "true") : el.removeAttribute("checked");
+    }
+  }
+  const sysTitlebar = Services.prefs.getIntPref("browser.tabs.inTitlebar", 1) === 0;
+  for (const id of ["appmenu-system-titlebar", "menu_systemTitlebar"]) {
+    const el = document.getElementById(id);
+    if (el) {
+      sysTitlebar
+        ? el.setAttribute("checked", "true")
+        : el.removeAttribute("checked");
+    }
+  }
+}
